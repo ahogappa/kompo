@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative "../test_helper"
+require "open3"
+require "zlib"
 
 class MakeMainCTest < Minitest::Test
   include Taski::TestHelper::Minitest
@@ -53,7 +55,7 @@ class MakeFsCTest < Minitest::Test
       assert_equal File.join(work_dir, "fs.c"), path
       assert File.exist?(path), "fs.c should be generated"
       content = File.read(path)
-      assert_includes content, "const char FILES[]"
+      assert_includes content, "KOMPO_EMBED(FILES, "
       assert_includes content, "const char PATHS[]"
     end
   end
@@ -69,7 +71,7 @@ class MakeFsCTest < Minitest::Test
       path = Kompo::MakeFsC.path
 
       assert File.exist?(path)
-      assert_includes File.read(path), "const char FILES[]"
+      assert_includes File.read(path), "KOMPO_EMBED(FILES, "
     end
   end
 
@@ -236,11 +238,7 @@ class MakeFsCTest < Minitest::Test
       path = Kompo::MakeFsC.path
 
       assert File.exist?(path)
-      content = File.read(path)
-
-      # The binary bytes should be embedded in FILES array
-      # Binary content: \x00\x01\x02\xFF\xFE\xFD = 0, 1, 2, 255, 254, 253
-      assert_includes content, "0,1,2,255,254,253"
+      assert_includes embedded_data(path), binary_content.b
     end
   end
 
@@ -296,8 +294,8 @@ class MakeFsCTest < Minitest::Test
 
       # Should have COMPRESSION_ENABLED = 0
       assert_includes content, "const int COMPRESSION_ENABLED = 0"
-      # Should have uncompressed FILES array with actual data
-      assert_match(/const char FILES\[\] = \{\d/, content)
+      # Should embed the data as FILES
+      assert_includes content, "KOMPO_EMBED(FILES, "
       # Should have dummy COMPRESSED_FILES
       assert_includes content, "const char COMPRESSED_FILES[] = {0}"
     end
@@ -315,8 +313,8 @@ class MakeFsCTest < Minitest::Test
 
       # Should have COMPRESSION_ENABLED = 1
       assert_includes content, "const int COMPRESSION_ENABLED = 1"
-      # Should have COMPRESSED_FILES array with actual data
-      assert_match(/const char COMPRESSED_FILES\[\] = \{\d/, content)
+      # Should embed the data as COMPRESSED_FILES
+      assert_includes content, "KOMPO_EMBED(COMPRESSED_FILES, "
       # Should have FILES_BUFFER with size (no static for external linkage)
       assert_match(/^char FILES_BUFFER\[\d+\]/, content)
       # Should have dummy FILES
@@ -355,17 +353,12 @@ class MakeFsCTest < Minitest::Test
   end
 
   def test_make_fs_c_compressed_can_be_decompressed
-    require "zlib"
-
     with_tmpdir do |tmpdir|
       work_dir, entrypoint = setup_work_dir_with_entrypoint(tmpdir, content: "TEST_CONTENT_FOR_DECOMPRESSION")
       mock_fs_c_dependencies(work_dir, tmpdir, entrypoint)
 
       path = Kompo::MakeFsC.path(args: {compress: true})
-      content = File.read(path)
-
-      # Decompress the embedded COMPRESSED_FILES data using Zlib
-      decompressed = Zlib.inflate(decode_byte_array(content, "COMPRESSED_FILES"))
+      decompressed = Zlib.inflate(embedded_data(path))
 
       # The decompressed data should contain our test content
       assert_includes decompressed, "TEST_CONTENT_FOR_DECOMPRESSION"
@@ -509,6 +502,103 @@ class MakeFsCTest < Minitest::Test
     end
   end
 
+  # What kompo-vfs finds at run time, read back from a program linked with fs.c.
+  def test_compiled_fs_c_holds_every_byte
+    skip "cc is not available" unless compiler?("cc")
+
+    [false, true].each do |compress|
+      with_tmpdir do |tmpdir|
+        work_dir, entrypoint = setup_work_dir_with_entrypoint(tmpdir)
+        all_bytes = (0..255).to_a.pack("C*") * 3
+        tmpdir << ["work/lib/all bytes.dat", all_bytes] << ["work/lib/empty.rb", ""] << ["work/lib/日本語 \"quoted\".rb", "last"]
+        lib_dir = File.join(work_dir, "lib")
+        mock_fs_c_dependencies(work_dir, tmpdir, entrypoint, additional_paths: [lib_dir])
+
+        files = read_back(Kompo::MakeFsC.path(args: {compress: compress}), tmpdir)
+
+        expected = [entrypoint, *Dir.glob("#{lib_dir}/*")].to_h { |path| [path.b, File.binread(path)] }
+        assert_equal expected, files
+      end
+    end
+  end
+
+  def test_compiled_fs_c_without_any_content
+    skip "cc is not available" unless compiler?("cc")
+
+    with_tmpdir do |tmpdir|
+      work_dir, entrypoint = setup_work_dir_with_entrypoint(tmpdir, content: "")
+      mock_fs_c_dependencies(work_dir, tmpdir, entrypoint)
+
+      assert_equal({entrypoint => ""}, read_back(Kompo::MakeFsC.path, tmpdir))
+    end
+  end
+
+  def test_compiled_fs_c_in_a_directory_with_an_unusual_name
+    skip "cc is not available" unless compiler?("cc")
+
+    ["with space", "quote\"d", "back\\slash", "日本語", "100%d", "new\nline"].each do |name|
+      with_tmpdir do |tmpdir|
+        tmpdir << ["#{name}/main.rb", "content"]
+        work_dir = File.join(tmpdir, name)
+        entrypoint = File.join(work_dir, "main.rb")
+        mock_fs_c_dependencies(work_dir, tmpdir, entrypoint)
+
+        assert_equal({entrypoint.b => "content"}, read_back(Kompo::MakeFsC.path, tmpdir), name.inspect)
+      end
+    end
+  end
+
+  # The format of macOS differs in section names and in the prefix of symbols. Only a
+  # Mac can link it, but clang on any system can produce the object file.
+  def test_fs_c_compiles_for_macos
+    skip "clang is not available" unless compiler?("clang")
+
+    with_tmpdir do |tmpdir|
+      work_dir, entrypoint = setup_work_dir_with_entrypoint(tmpdir, content: "MACOS_CONTENT")
+      mock_fs_c_dependencies(work_dir, tmpdir, entrypoint)
+
+      [false, true].product(%w[arm64 x86_64]) do |compress, arch|
+        fs_c = Kompo::MakeFsC.path(args: {compress: compress})
+        object = File.join(tmpdir, "fs.o")
+        output, status = Open3.capture2e("clang", "-target", "#{arch}-apple-macos11", "-O3", "-c", fs_c, "-o", object)
+        assert status.success?, output
+
+        data = embedded_data(fs_c)
+        section, bytes = macho_symbol(File.binread(object), compress ? "_COMPRESSED_FILES" : "_FILES")
+        assert_equal ["__TEXT", "__const"], section
+        assert_equal data, bytes.byteslice(0, data.bytesize)
+        assert_includes compress ? Zlib.inflate(data) : data, "MACOS_CONTENT"
+      end
+    end
+  end
+
+  def test_make_fs_c_embeds_the_new_content_after_a_file_changed
+    with_tmpdir do |tmpdir|
+      work_dir, entrypoint = setup_work_dir_with_entrypoint(tmpdir, content: "a longer first version")
+      # The work_dir itself is what "kompo ." embeds.
+      mock_fs_c_dependencies(work_dir, tmpdir, entrypoint, additional_paths: [work_dir])
+      assert_equal "a longer first version", embedded_data(Kompo::MakeFsC.path)
+
+      FileUtils.rm_f(File.join(work_dir, "fs.c"))
+      File.write(entrypoint, "second")
+      path = Kompo::MakeFsC.path
+
+      assert_equal "second", embedded_data(path)
+      assert_equal [entrypoint], decode_embedded_paths(File.read(path))
+    end
+  end
+
+  def test_clean_removes_the_data_as_well
+    with_tmpdir do |tmpdir|
+      work_dir, entrypoint = setup_work_dir_with_entrypoint(tmpdir)
+      mock_fs_c_dependencies(work_dir, tmpdir, entrypoint)
+
+      Kompo::MakeFsC.run_and_clean { assert_path_exists File.join(work_dir, Kompo::MakeFsC::DATA_FILE) }
+
+      assert_equal ["main.rb"], Dir.children(work_dir)
+    end
+  end
+
   private
 
   def setup_work_dir_with_entrypoint(tmpdir, content: "puts 'hello'")
@@ -516,6 +606,78 @@ class MakeFsCTest < Minitest::Test
     work_dir = File.join(tmpdir, "work")
     entrypoint = File.join(work_dir, "main.rb")
     [work_dir, entrypoint]
+  end
+
+  def compiler?(name)
+    system(name, "--version", out: File::NULL, err: File::NULL)
+  end
+
+  def embedded_data(fs_c_path)
+    File.binread(File.join(File.dirname(fs_c_path), Kompo::MakeFsC::DATA_FILE))
+  end
+
+  READER = <<~C
+    #include <stdio.h>
+    extern const char FILES[], PATHS[], COMPRESSED_FILES[];
+    extern const int COMPRESSION_ENABLED, FILES_SIZE, PATHS_SIZE, COMPRESSED_FILES_SIZE;
+    extern const unsigned long long FILES_SIZES[], ORIGINAL_SIZES[];
+    int main(void) {
+      int count = 0;
+      for (int i = 0; i < PATHS_SIZE; i++) count += PATHS[i] == 0;
+      int size = COMPRESSION_ENABLED ? COMPRESSED_FILES_SIZE : FILES_SIZE;
+      printf("%d %d %d\\n", count, PATHS_SIZE, size);
+      fwrite(PATHS, 1, PATHS_SIZE, stdout);
+      fwrite(COMPRESSION_ENABLED ? ORIGINAL_SIZES : FILES_SIZES, 8, count + 1, stdout);
+      fwrite(COMPRESSION_ENABLED ? COMPRESSED_FILES : FILES, 1, size, stdout);
+      return 0;
+    }
+  C
+
+  # @return [Array] The segment and section a symbol is defined in, and the bytes of
+  #   that section from the symbol on
+  def macho_symbol(object, name)
+    sections = []
+    symbols = nil
+    position = 32
+    object.unpack1("L<", offset: 16).times do
+      command, size = object.unpack("L<2", offset: position)
+      case command
+      when 0x19 # LC_SEGMENT_64
+        object.unpack1("L<", offset: position + 64).times do |i|
+          sections << object.unpack("Z16Z16Q<Q<L<", offset: position + 72 + 80 * i)
+        end
+      when 0x2 # LC_SYMTAB
+        symbols = object.unpack("L<4", offset: position + 8)
+      end
+      position += size
+    end
+
+    symbol_offset, count, string_offset = symbols
+    count.times do |i|
+      string_index, _type, section_number, _description, value = object.unpack("L<CCS<Q<", offset: symbol_offset + 16 * i)
+      next unless object.unpack1("Z*", offset: string_offset + string_index) == name
+
+      section_name, segment_name, address, size, offset = sections.fetch(section_number - 1)
+      start = value - address
+      return [[segment_name, section_name], object.byteslice(offset + start, size - start)]
+    end
+    flunk "#{name} is not defined"
+  end
+
+  # @return [Hash{String => String}] Content by path
+  def read_back(fs_c_path, tmpdir)
+    reader = File.join(tmpdir, "reader")
+    File.write("#{reader}.c", READER)
+    output, status = Open3.capture2e("cc", "#{reader}.c", fs_c_path, "-o", reader)
+    assert status.success?, output
+
+    header, dump = IO.popen([reader], "rb", &:read).split("\n", 2)
+    count, paths_size, size = header.split.map(&:to_i)
+    paths = dump.byteslice(0, paths_size).split("\0")
+    offsets = dump.byteslice(paths_size, (count + 1) * 8).unpack("Q*")
+    data = dump.byteslice(paths_size + (count + 1) * 8, size)
+    data = Zlib.inflate(data) if File.read(fs_c_path).include?("KOMPO_EMBED(COMPRESSED_FILES, ")
+    paths.zip(offsets.each_cons(2)).to_h { |path, (from, to)| [path, data.byteslice(from, to - from)] }
   end
 
   def decode_byte_array(fs_c_content, name)

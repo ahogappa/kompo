@@ -1,10 +1,36 @@
+// Defines a byte array with the content of a file. As a list of numbers the compiler
+// would spend most of the build parsing it. #embed would do the same in plain C, but
+// needs GCC 15 or Clang 19.
+#define KOMPO_STRING_(x) #x
+#define KOMPO_STRING(x) KOMPO_STRING_(x)
+#define KOMPO_SYMBOL(name) KOMPO_STRING(__USER_LABEL_PREFIX__) #name
+#ifdef __APPLE__
+#define KOMPO_RODATA ".section __TEXT,__const\n"
+#define KOMPO_OBJECT_SIZE(name) ""
+#else
+#define KOMPO_RODATA ".section .rodata\n"
+#define KOMPO_OBJECT_SIZE(name) ".type " #name ", %object\n.size " #name ", . - " #name "\n"
+#endif
+// The trailing byte is not counted in the size constants. It keeps the symbol from
+// being empty, as an empty one could end up at the address of whatever comes next.
+#define KOMPO_EMBED(name, file) \
+  __asm__(KOMPO_RODATA \
+          ".globl " KOMPO_SYMBOL(name) "\n" \
+          ".p2align 4\n" \
+          KOMPO_SYMBOL(name) ":\n" \
+          ".incbin \"" file "\"\n" \
+          ".byte 0\n" \
+          KOMPO_OBJECT_SIZE(name) \
+          ".previous\n"); \
+  extern const char name[]
+
 // Compression flag (0 = disabled, 1 = enabled)
 const int COMPRESSION_ENABLED = <%= @compress ? 1 : 0 %>;
 
 <% if @compress %>
 // Compressed file data (.rodata section - stored on disk)
-const char COMPRESSED_FILES[] = {<%= @compressed_data.join(',') %>};
-const int COMPRESSED_FILES_SIZE = <%= @compressed_data.size %>;
+KOMPO_EMBED(COMPRESSED_FILES, "<%= context.data_path_literal %>");
+const int COMPRESSED_FILES_SIZE = <%= @compressed_total_size %>;
 const unsigned long long COMPRESSED_SIZES[] = {0};
 
 // Decompression buffer (.bss section - zero bytes on disk, allocated at runtime)
@@ -17,9 +43,9 @@ const char FILES[] = {0};
 const int FILES_SIZE = 0;
 const unsigned long long FILES_SIZES[] = {0};
 <% else %>
-// Uncompressed file data (original implementation)
-const char FILES[] = {<%= @file_bytes.join(',') %>};
-const int FILES_SIZE = <%= @file_bytes.size %>;
+// Uncompressed file data
+KOMPO_EMBED(FILES, "<%= context.data_path_literal %>");
+const int FILES_SIZE = <%= @file_bytes.bytesize %>;
 const unsigned long long FILES_SIZES[] = {<%= @file_sizes.join(',') %>};
 
 // Dummy symbols for compression support (not used when compression disabled)
