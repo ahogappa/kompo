@@ -5,10 +5,7 @@ require "fileutils"
 require "find"
 
 module Kompo
-  # Struct to hold file data for embedding
-  KompoFile = Struct.new(:path, :bytes)
-
-  # Generate fs.c containing embedded file data
+  # Generate fs.c, which embeds the files, and the data file it includes
   # Required context:
   #   - gems: Array of gem paths to embed
   #   - ruby_std_libs: Array of Ruby standard library paths to embed
@@ -18,6 +15,10 @@ module Kompo
   #   - CopyProjectFiles.entrypoint_path
   class MakeFsC < Taski::Task
     exports :path
+
+    # Holds the bytes that fs.c includes. Hidden and prefixed, because project files
+    # are copied into the same directory and must not be overwritten.
+    DATA_FILE = ".kompo_fs_data"
 
     # File extensions to skip when embedding
     SKIP_EXTENSIONS = %w[
@@ -31,6 +32,10 @@ module Kompo
     def run
       @work_dir = WorkDir.path
       @path = File.join(@work_dir, "fs.c")
+      @data_path = File.join(@work_dir, DATA_FILE)
+      # A work_dir kept from an earlier build may itself be walked below, and would
+      # then embed the previous data as if it were a project file.
+      FileUtils.rm_f(@data_path)
 
       # Get original paths for Ruby standard library cache support
       # When Ruby is restored from cache, standard library paths are from the original build
@@ -44,7 +49,7 @@ module Kompo
       @kompo_ignore = KompoIgnore.new(project_dir)
       puts "Using .kompoignore from #{project_dir}" if @kompo_ignore.enabled?
 
-      @file_bytes = []
+      @file_bytes = String.new(encoding: Encoding::BINARY)
       @paths = []
       @file_sizes = [0]
       @added_paths = Set.new
@@ -85,6 +90,7 @@ module Kompo
       group("Generating fs.c") do
         # Compress files if compression is enabled
         compress_files if @compress
+        File.binwrite(@data_path, @compressed_data || @file_bytes)
 
         context = build_template_context
 
@@ -95,7 +101,7 @@ module Kompo
         if @compress
           puts "Generated: fs.c (compressed: #{@compressed_total_size} bytes, original: #{@original_total_size} bytes)"
         else
-          puts "Generated: fs.c (#{@file_bytes.size} bytes)"
+          puts "Generated: fs.c (#{@file_bytes.bytesize} bytes)"
         end
       end
     end
@@ -103,7 +109,7 @@ module Kompo
     def clean
       return unless @path && File.exist?(@path)
 
-      FileUtils.rm_f(@path)
+      FileUtils.rm_f([@path, @data_path])
       puts "Cleaned up fs.c"
     end
 
@@ -202,14 +208,11 @@ module Kompo
 
       # Use binread for binary-safe reading (preserves exact bytes without encoding conversion)
       content = File.binread(path)
-      bytes = content.bytes
       byte_size = content.bytesize
       path_bytes = embedded_path.bytes << 0 # null-terminated
 
-      file = KompoFile.new(path_bytes, bytes)
-
-      @file_bytes.concat(file.bytes)
-      @paths.concat(file.path)
+      @file_bytes << content
+      @paths.concat(path_bytes)
       prev_size = @file_sizes.last
       @file_sizes << (prev_size + byte_size)
     end
@@ -223,26 +226,31 @@ module Kompo
       end
 
       FsCTemplateContext.new(
-        work_dir: @work_dir
+        work_dir: @work_dir,
+        data_path_literal: asm_string_in_c(@data_path)
       )
+    end
+
+    # The path is a string of the assembler inside a string of C, so it has to be
+    # escaped once for each of them. TMPDIR decides what it contains.
+    def asm_string_in_c(path)
+      escaped_for_asm = path.b.gsub(/["\\]/n) { |c| "\\#{c}" }.gsub(/[\x00-\x1f\x7f]/n) { |c| format("\\%03o", c.ord) }
+      escaped_for_asm.gsub(/["\\]/n) { |c| "\\#{c}" }.force_encoding(path.encoding)
     end
 
     # Compress all file data using zlib
     def compress_files
       require "zlib"
 
-      raw_data = @file_bytes.pack("C*")
-      compressed = Zlib.deflate(raw_data, Zlib::BEST_COMPRESSION)
-
-      @compressed_data = compressed.bytes
-      @original_total_size = raw_data.bytesize
-      @compressed_total_size = compressed.bytesize
+      @compressed_data = Zlib.deflate(@file_bytes, Zlib::BEST_COMPRESSION)
+      @original_total_size = @file_bytes.bytesize
+      @compressed_total_size = @compressed_data.bytesize
 
       ratio = (1.0 - (@compressed_total_size.to_f / @original_total_size)) * 100
       puts "Compression: #{@original_total_size} -> #{@compressed_total_size} bytes (#{ratio.round(1)}% reduction)"
     end
 
     # Struct for fs.c template variables
-    FsCTemplateContext = Struct.new(:work_dir, keyword_init: true)
+    FsCTemplateContext = Struct.new(:work_dir, :data_path_literal, keyword_init: true)
   end
 end

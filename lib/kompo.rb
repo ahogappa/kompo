@@ -49,9 +49,6 @@ module Kompo
   autoload :KompoIgnore, "kompo/kompo_ignore"
   autoload :BrewPackage, "kompo/brew_package"
 
-  # Struct to hold file data for embedding (used by MakeFsC)
-  autoload :KompoFile, "kompo/tasks/make_fs_c"
-
   # Core tasks
   autoload :WorkDir, "kompo/tasks/work_dir"
   autoload :CopyProjectFiles, "kompo/tasks/copy_project_files"
