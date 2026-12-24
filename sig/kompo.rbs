@@ -1,4 +1,7 @@
 module Kompo
   VERSION: String
   # See the writing guide of rbs: https://github.com/ruby/rbs#guides
+
+  def self.context: [T] () { () -> T } -> T
+  def self.context?: () -> bool
 end

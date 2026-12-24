@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `require "kompo/context"`, a `Kompo.context` that only runs its block, for running a program that uses it without packing
+
 ### Changed
+- **Breaking:** With Ruby 3.3 or later, a packed application sees the files of whoever runs it, and relative paths and
+  the current directory are the user's. The embedded files are visible to `require`, `require_relative`, `load` and
+  `autoload`, while a file is being loaded, and inside `Kompo.context { }`. Code that reads its own files later, also by
+  a path from `__dir__`, needs a block. Needs a kompo-vfs with `kompo_fs_hide_outside_context`
 - Require kompo-vfs >= 0.7.0. This is also the version fetched by the prebuilt-binary
   installer and built from source in CI, so existing 0.6.x installations must be upgraded
   (`brew upgrade kompo-vfs`, or `git pull && cargo build --release` in `~/.kompo/kompo-vfs`)

@@ -60,6 +60,26 @@ class MakeMainCTest < Minitest::Test
     end
   end
 
+  # What -r loads still has to see the image: bundler/setup looks for the Gemfile
+  # from the current directory.
+  def test_main_c_leaves_the_image_between_loading_and_running
+    with_tmpdir do |tmpdir|
+      tmpdir << "work/"
+      work_dir = File.join(tmpdir, "work")
+
+      mock_task(Kompo::WorkDir, path: work_dir, original_dir: tmpdir)
+      mock_task(Kompo::CopyProjectFiles, entrypoint_path: "/tmp/main.rb")
+      mock_task(Kompo::BuildNativeGem, exts: [])
+      mock_task(Kompo::CopyGemfile, gemfile_exists: true)
+
+      Kompo::MakeMainC.run(args: {project_dir: File.join(tmpdir, "project")})
+      calls = File.read(File.join(work_dir, "main.c"))[/^int main.*/m]
+        .scan(/kompo_fs_set_entrypoint_dir\(|ruby_options\(|kompo_fs_hide_outside_context\(|ruby_run_node\(/)
+
+      assert_equal %w[kompo_fs_set_entrypoint_dir( ruby_options( kompo_fs_hide_outside_context( ruby_run_node(], calls
+    end
+  end
+
   def test_main_c_normal_path_unchanged
     with_tmpdir do |tmpdir|
       tmpdir << "work/"

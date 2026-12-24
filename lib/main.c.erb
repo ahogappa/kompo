@@ -3,6 +3,7 @@
 extern void ruby_init_ext(const char *name, void (*init)(void));
 extern void Init_kompo_fs(void);
 extern void kompo_fs_set_entrypoint_dir(const char *entrypoint_path);
+extern void kompo_fs_hide_outside_context(void);
 <% context.exts.each do |(_, func)| %>
 extern void <%= func %>(void);
 <% end %>
@@ -51,6 +52,10 @@ int main(int argc, char **argv)
   Init_gems();
 
   void *node = ruby_options(c, argv2_ptr);
+
+  // Only now, since -r has bundler/setup look for the Gemfile from the current
+  // directory. The program itself starts where its user is.
+  kompo_fs_hide_outside_context();
 
   // set $0
   ruby_script("<%= File.basename(context.project_dir) %>");
