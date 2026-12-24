@@ -47,9 +47,10 @@ Code that reads its own files after it was loaded needs a block. `File.read` rai
 
 | What reads | Where the block goes |
 |------------|----------------------|
-| A gem that reads its data once, when first used (`public_suffix`, the translations of `i18n`) | Around the first use, at the start: `Kompo.context { PublicSuffix::List.default }` |
-| Files read again and again, such as templates | Around the call that reads them |
-| A Rack application | Around each request: `run ->(env) { Kompo.context { app.call(env) } }` |
+| A gem that reads its data once, when first used (`i18n`, `public_suffix`, `mini_mime`, `money`, `countries`, `dry-schema`, `aws-partitions`, also `Gem.loaded_specs`) | Around the first use, at the start: `Kompo.context { PublicSuffix::List.default }` |
+| A gem that reads its files each time (the templates of `tilt` and `kramdown`, the fonts of `prawn`, the messages of `liquid`) | Around the call that reads them |
+| A Rack application with views or static files (Sinatra, the Web UI of Sidekiq) | Around each request: `run ->(env) { Kompo.context { app.call(env) } }` |
+| The certificates of a gem (`certifi`) | Around what makes the store: `Kompo.context { OpenSSL::X509::Store.new.add_file(Certifi.where) }`. Give `Net::HTTP` that `cert_store`, as it reads a `ca_file` at each connection |
 | A list of files to load, in the entrypoint | Around the list: `Kompo.context { Dir[File.join(__dir__, "plugins/*.rb")] }.each { require _1 }` |
 | Zeitwerk set up in the entrypoint | Around `push_dir`, `setup` and `eager_load`. Autoloading later needs nothing |
 
