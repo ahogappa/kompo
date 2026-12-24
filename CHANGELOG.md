@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Include the embedded files into `fs.c` as they are instead of as a list of numbers. Generating
   and compiling it no longer takes most of the build, and uses a fraction of the memory
 
+### Fixed
+- `kompo .` no longer embeds the installed gems a second time with their `.so` files, which Ruby then tried to load
+  instead of the extensions in the binary, and failed
+
 ## [0.4.0] - 2025-01-26
 
 ### Added

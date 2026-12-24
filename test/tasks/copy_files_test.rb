@@ -229,7 +229,7 @@ class CopyProjectFilesTest < Minitest::Test
       mock_task(Kompo::WorkDir, path: work_dir, original_dir: tmpdir)
 
       args = {project_dir: project_dir, entrypoint: "main.rb", files: ["."]}
-      Kompo::CopyProjectFiles.entrypoint_path(args: args)
+      additional_paths = Kompo::CopyProjectFiles.additional_paths(args: args)
 
       # Verify all files were copied directly to work_dir (not into work_dir/project/)
       assert File.exist?(File.join(work_dir, "main.rb"))
@@ -237,6 +237,8 @@ class CopyProjectFilesTest < Minitest::Test
       assert File.exist?(File.join(work_dir, "lib", "app.rb"))
       # Ensure no nested project directory was created
       refute File.exist?(File.join(work_dir, "project"))
+      # Whatever else is in work_dir, like installed gems, is not the project's
+      assert_equal %w[app.gemspec lib main.rb].map { |name| File.join(work_dir, name) }, additional_paths.sort
     end
   end
 end
