@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require_relative "../kompo_ignore"
 
 module Kompo
   # Copy project files (entrypoint and additional files) to working directory
@@ -59,8 +60,13 @@ module Kompo
         if File.directory?(src)
           # Special handling for "." - copy directory contents directly to work_dir
           if file == "." || real_src == real_project_dir
-            copy_directory_contents(src, work_dir)
-            @additional_paths << work_dir
+            # Not work_dir itself: the installed gems are in there as well, and their
+            # .so files must stay out. Ruby would find and dlopen those instead of
+            # the extensions linked into the binary.
+            copied = copy_directory_contents(src, work_dir)
+            # MakeFsC only asks .kompoignore about what it finds in a directory.
+            ignore = KompoIgnore.new(project_dir)
+            @additional_paths.concat(copied.reject { |path| ignore.ignore?(File.basename(path)) })
           else
             FileUtils.mkdir_p(dest)
             FileUtils.cp_r(src, File.dirname(dest))
@@ -100,8 +106,9 @@ module Kompo
     private
 
     def copy_directory_contents(src_dir, dest_dir)
-      # Copy all files and directories from src_dir directly into dest_dir
-      Dir.each_child(src_dir) do |child|
+      # Copy all files and directories from src_dir directly into dest_dir, and
+      # return where they went
+      Dir.children(src_dir).map do |child|
         src_path = File.join(src_dir, child)
         dest_path = File.join(dest_dir, child)
 
@@ -110,6 +117,8 @@ module Kompo
         else
           FileUtils.cp(src_path, dest_path)
         end
+
+        dest_path
       end
     end
   end

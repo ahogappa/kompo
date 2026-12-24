@@ -22,7 +22,7 @@ module Kompo
 
     # File extensions to skip when embedding
     SKIP_EXTENSIONS = %w[
-      .so .bundle .c .h .o .java .jar .gz .dat .sqlite3 .exe
+      .so .bundle .c .h .o .java .jar .sqlite3 .exe
       .gem .out .png .jpg .jpeg .gif .bmp .ico .svg .webp .ttf .data
     ].freeze
 

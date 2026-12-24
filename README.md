@@ -16,7 +16,7 @@ $ ./main  # That's it!
 
 - **Zero Dependencies for Users**: Your users just download and run. No Ruby, no gems, no environment setup—it just works.
 
-- **Full CRuby Compatibility**: Unlike mruby-based solutions, Kompo embeds the official CRuby interpreter. Your existing code, gems, and C extensions work without modification.
+- **Full CRuby Compatibility**: Unlike mruby-based solutions, Kompo embeds the official CRuby interpreter. Your existing code, gems, and C extensions work without modification, except where they read [their own files](#files-at-runtime) after loading.
 
 - **Cross-Platform**: Build binaries for macOS and Linux. (Windows support is planned)
 
@@ -24,7 +24,51 @@ $ ./main  # That's it!
 
 ### How It Works
 
-Kompo uses a Virtual File System (VFS) to embed Ruby source code, gems, and the Ruby interpreter into a single binary. At runtime, the embedded VFS provides transparent access to these files, allowing Ruby to operate as if everything were installed normally on the filesystem.
+Kompo uses a Virtual File System (VFS) to embed Ruby source code, gems, and the Ruby interpreter into a single binary. At runtime, Ruby loads these files as if everything were installed normally on the filesystem.
+
+### Files at Runtime
+
+A packed application sees the files of whoever runs it, like any other command. The embedded ones are visible in two places: while Ruby loads a file, and inside `Kompo.context`.
+
+```ruby
+require_relative "lib/app"                 # embedded
+File.read(ARGV[0])                         # a file of the user
+Kompo.context { File.read("config.yml") }  # embedded, next to the entrypoint
+```
+
+- `require`, `require_relative`, `load` and `autoload` find the embedded files without a block. So does everything that runs while they load a file, such as `CONFIG = File.read(...)` at the top of `lib/app.rb`.
+- The entrypoint itself and methods called later are outside, also with an absolute path built from `__dir__`.
+- Threads and fibers made inside are inside too, for as long as they live.
+- `Dir.pwd` inside the block is the directory of the entrypoint, so make a path of the user absolute before going in.
+
+#### When Something Is Not Found
+
+Code that reads its own files after it was loaded needs a block. `File.read` raises, but `Dir[]` is just empty and `File.exist?` false.
+
+| What reads | Where the block goes |
+|------------|----------------------|
+| A gem that reads its data once, when first used (`i18n`, `public_suffix`, `mini_mime`, `money`, `countries`, `dry-schema`, `aws-partitions`, also `Gem.loaded_specs`) | Around the first use, at the start: `Kompo.context { PublicSuffix::List.default }` |
+| A gem that reads its files each time (the templates of `tilt` and `kramdown`, the fonts of `prawn`, the messages of `liquid`) | Around the call that reads them |
+| A Rack application with views or static files (Sinatra, the Web UI of Sidekiq) | Around each request: `run ->(env) { Kompo.context { app.call(env) } }` |
+| The certificates of a gem (`certifi`) | Around what makes the store: `Kompo.context { OpenSSL::X509::Store.new.add_file(Certifi.where) }`. Give `Net::HTTP` that `cert_store`, as it reads a `ca_file` at each connection |
+| A list of files to load, in the entrypoint | Around the list: `Kompo.context { Dir[File.join(__dir__, "plugins/*.rb")] }.each { require _1 }` |
+| Zeitwerk set up in the entrypoint | Around `push_dir`, `setup` and `eager_load`. Autoloading later needs nothing |
+
+An application that never reads files of the user can go inside as a whole, which is how every packed application ran before:
+
+```ruby
+Kompo.context { App.start }
+```
+
+`Kompo` comes with the binary. To run the same program with plain `ruby`, require its stand-in from this gem, which only runs the block. In the binary that line does nothing, whether the gem is packed or not:
+
+```ruby
+require "kompo/context"
+```
+
+With Bundler, that is `gem "kompo", require: "kompo/context"`. Use paths from `__dir__` in the blocks, as a relative one starts in the current directory there.
+
+This needs Ruby 3.3 or later. With an older `--ruby-version` the embedded files are visible everywhere, and there is no block.
 
 ## Installation
 ```sh
