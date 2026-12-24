@@ -395,6 +395,8 @@ class MakeFsCTest < Minitest::Test
       tmpdir << ["#{gem_prefix}/lib.rb", "module Nokogiri; end"] \
              << ["#{gem_prefix}/nokogiri.so", "BINARY_SO_DATA"] \
              << ["#{gem_prefix}/image.png", "GEM_PNG_DATA"] \
+             << ["#{gem_prefix}/data/table.marshal.gz", "GZIP_DATA"] \
+             << ["#{gem_prefix}/data/table.dat", "TABLE"] \
              << ["work/.bundle/config", "BUNDLE_PATH: bundle"] \
              << ["work/Gemfile", "source 'https://rubygems.org'"] \
              << ["work/Gemfile.lock", "GEM\n  specs:\n"]
@@ -417,6 +419,10 @@ class MakeFsCTest < Minitest::Test
       refute path_list.any? { |p| p.include?("nokogiri.so") }
       refute path_list.any? { |p| p.include?("image.png") }
       assert path_list.any? { |p| p.include?("lib.rb") }
+
+      # but not data that their code reads
+      assert path_list.any? { |p| p.include?("table.marshal.gz") }
+      assert path_list.any? { |p| p.include?("table.dat") }
     end
   end
 

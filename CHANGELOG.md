@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `kompo .` no longer embeds the installed gems a second time with their `.so` files, which Ruby then tried to load
   instead of the extensions in the binary, and failed
+- Embed the `.gz` and `.dat` files of gems. `unicode-display_width`, and with it `terminal-table` and `tty-table`,
+  could not be loaded without theirs
 
 ## [0.4.0] - 2025-01-26
 
