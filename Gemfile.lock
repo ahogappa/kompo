@@ -28,7 +28,7 @@ GEM
       bigdecimal
       rexml
     date (3.5.1)
-    debug (1.11.1)
+    debug (1.11.2)
       irb (~> 1.10)
       reline (>= 0.3.8)
     docile (1.4.1)
